@@ -1,0 +1,5 @@
+{
+  "version": "0.1.0",
+  "webServer": "..\\web\\.next\\standalone\\server.js",
+  "backendExe": "..\\api\\dist\\zot-api\\zot-api.exe"
+}

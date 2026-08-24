@@ -1,0 +1,36 @@
+[project]
+name = "zot-api"
+version = "0.1.0"
+description = "Zot-like PDF knowledge management backend (FastAPI)"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "sqlalchemy[asyncio]>=2.0.30",
+    "aiosqlite>=0.20",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "PyJWT>=2.8",
+    "bcrypt>=4.1",
+    "httpx>=0.27",
+    "openai>=1.40",
+    "python-multipart>=0.0.9",
+    "sse-starlette>=2.1",
+    "orjson>=3.10",
+    "cryptography>=42.0",
+    "aiofiles>=23.2",
+    "markitdown[pdf]>=0.1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["zot_api*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

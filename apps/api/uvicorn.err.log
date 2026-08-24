@@ -1,0 +1,5 @@
+INFO:     Started server process [22256]
+INFO:     Waiting for application startup.
+2026-08-24 12:38:18,887 INFO zot_api.main: Zot backend started (llm=True embedding=True mineru=True)
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)

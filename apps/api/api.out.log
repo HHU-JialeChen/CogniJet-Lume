@@ -1,0 +1,14 @@
+INFO:     127.0.0.1:50898 - "OPTIONS /api/v1/write/drafts HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53837 - "OPTIONS /api/v1/libraries HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60996 - "OPTIONS /api/v1/write/drafts HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61882 - "OPTIONS /api/v1/libraries HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60996 - "GET /api/v1/write/drafts HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53837 - "GET /api/v1/write/drafts HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61882 - "GET /api/v1/libraries HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53837 - "GET /api/v1/libraries HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55186 - "PUT /api/v1/write/drafts/2/sections HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55186 - "POST /api/v1/write/drafts/2/sections/97951f13-7370-49b2-b66e-6a7de92798dc/generate HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64943 - "GET /api/v1/write/drafts HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52557 - "GET /api/v1/libraries HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64943 - "GET /api/v1/write/drafts HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52557 - "GET /api/v1/libraries HTTP/1.1" 200 OK

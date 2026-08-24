@@ -1,0 +1,26 @@
+{
+  "name": "zot-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zot 桌面应用（Electron 壳，内嵌 Next.js 前端与 FastAPI 后端）",
+  "main": "dist/main.js",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build:web": "node scripts/build-web.mjs",
+    "build:backend": "node scripts/build-backend.mjs",
+    "prepare:resources": "node scripts/prepare-resources.mjs",
+    "build": "npm run clean && npm run build:web && npm run build:backend && npm run prepare:resources && tsc -p tsconfig.json && electron-builder --config electron-builder.config.cjs",
+    "pack:dir": "npm run clean && npm run build:web && npm run build:backend && npm run prepare:resources && tsc -p tsconfig.json && electron-builder --config electron-builder.config.cjs --dir",
+    "clean": "node scripts/clean.mjs"
+  },
+  "dependencies": {
+    "electron-log": "^5.2.4",
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.7.2"
+  }
+}

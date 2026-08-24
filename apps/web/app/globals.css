@@ -1,0 +1,32 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 标注定位闪烁 */
+@keyframes ann-flash-kf {
+  0% { box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.8); }
+  100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
+}
+.ann-flash {
+  animation: ann-flash-kf 1.4s ease-out;
+}
+
+:root {
+  --foreground: #1f2937;
+  --background: #f9fafb;
+}
+
+body {
+  color: var(--foreground);
+  background: var(--background);
+}
+
+/* 块级公式：允许横向滚动，避免长公式溢出 */
+.katex-display {
+  margin: 0.75rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
+}
+
+
