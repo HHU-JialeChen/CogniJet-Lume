@@ -1,6 +1,6 @@
 const config = {
-  appId: "dev.zot.desktop",
-  productName: "Zot",
+  appId: "dev.cjl.desktop",
+  productName: "CJL",
   directories: {
     output: "release",
     buildResources: "assets",
@@ -19,7 +19,7 @@ const config = {
   win: {
     target: [{ target: "nsis", arch: ["x64"] }],
     icon: "assets/icon.ico",
-    artifactName: "Zot-Setup-${version}.${ext}",
+    artifactName: "CJL-Setup-${version}.${ext}",
     // 跳过 rcedit/signtool：无签名证书且普通用户无符号链接权限，
     // 避免 electron-builder 下载解压 winCodeSign 时失败（darwin 符号链接）
     signAndEditExecutable: false,
@@ -27,19 +27,19 @@ const config = {
   nsis: {
     oneClick: false,
     allowToChangeInstallationDirectory: true,
-    shortcutName: "Zot",
+    shortcutName: "CJL",
     createDesktopShortcut: true,
   },
   mac: {
     target: [{ target: "dmg", arch: ["arm64", "x64"] }],
     icon: "assets/icon.icns",
-    artifactName: "Zot-${version}-${arch}.${ext}",
+    artifactName: "CJL-${version}-${arch}.${ext}",
     category: "public.app-category.productivity",
   },
   linux: {
     target: [{ target: "AppImage", arch: ["x64"] }],
     icon: "assets/icon.png",
-    artifactName: "Zot-${version}-${arch}.${ext}",
+    artifactName: "CJL-${version}-${arch}.${ext}",
     category: "Office",
   },
   publish: null,

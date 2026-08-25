@@ -1,8 +1,8 @@
 {
-  "name": "zot-desktop",
-  "version": "0.1.0",
+  "name": "cjl-desktop",
+  "version": "0.1.1",
   "private": true,
-  "description": "Zot 桌面应用（Electron 壳，内嵌 Next.js 前端与 FastAPI 后端）",
+  "description": "CJL 桌面应用（Electron 壳，内嵌 Next.js 前端与 FastAPI 后端）",
   "main": "dist/main.js",
   "scripts": {
     "dev": "node scripts/dev.mjs",
