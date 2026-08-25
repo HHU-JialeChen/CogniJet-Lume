@@ -245,6 +245,61 @@ class ChunkOut(BaseModel):
     created_at: dt.datetime
 
 
+class ChunkOptions(BaseModel):
+    """AI 智能分块参数（前端「设置」表单透传）。"""
+
+    chunk_size: int = Field(
+        default=0, ge=0, le=4096,
+        description="目标块大小（tokens；0=不限制，AI 按语义把握 / 规则按默认）",
+    )
+    overlap: int = Field(
+        default=0, ge=0, le=512,
+        description="相邻块重叠（tokens；0=不限制；规则分块生效，AI 语义分块自动衔接）",
+    )
+    mode: str = Field(
+        default="auto", pattern="^(auto|ai|rule)$",
+        description="auto=优先 AI 失败回退规则；ai=强制 AI 语义分块；rule=按规则分块",
+    )
+    system_prompt: str | None = Field(
+        default=None, max_length=8000,
+        description="自定义分块系统提示词（覆盖内置默认，可定制分块逻辑；空 / 缺省用内置默认）",
+    )
+
+
+class ChunkBatchRequest(BaseModel):
+    """分块批处理请求：提供 status 则批量更新状态，否则批量删除。"""
+
+    ids: list[int] = Field(..., min_length=1, max_length=500)
+    status: str | None = Field(
+        default=None, pattern="^(draft|to_embed|stored|excluded)$",
+        description="目标状态（草稿/待嵌入/已入库/已排除）；不提供则批量删除",
+    )
+
+
+class ChunkBatchResult(BaseModel):
+    """分块批处理结果。"""
+
+    ids: list[int] = Field(default_factory=list)   # 实际受影响的分块 id（删除含级联子块）
+    deleted: int = 0
+    updated: int = 0
+
+
+class AutoChunkResult(BaseModel):
+    """AI 智能分块结果：mode=ai 表示 AI 语义分块；mode=rule 表示回退按章节规则分块。"""
+
+    mode: str = Field(pattern="^(ai|rule)$")
+    chunks: list[ChunkOut] = Field(default_factory=list)   # 文档全部分块（含手动）
+    cleaned_chars: int = 0       # 规则清洗后有效文本字符数
+    skipped_lines: int = 0       # 规则清洗 + AI 识别跳过的噪音行数
+    note: str | None = None      # 说明（如回退原因）
+
+
+class DefaultPromptResult(BaseModel):
+    """智能分块当前生效的默认系统提示词（供前端设置面板展示 / 作为定制基线）。"""
+
+    system_prompt: str
+
+
 class SubdivideRequest(BaseModel):
     chunk_size: int = Field(default=512, ge=512, le=800, description="目标块大小（tokens）")
     overlap: int = Field(default=50, ge=32, le=120, description="相邻块重叠（tokens，约 6-15%）")

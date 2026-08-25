@@ -9,13 +9,26 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...chunking.splitter import estimate_tokens, split_by_headings, split_recursively
+from ...chunking.ai_splitter import _SYSTEM_PROMPT, split_markdown_ai
+from ...chunking.splitter import estimate_tokens, split_recursively
 from ...core.db import get_db
 from ...db.models import Chunk, Document, User, VectorEntry, chunk_tags
-from ...schemas import ChunkCreate, ChunkOut, ChunkUpdate, FacetItem, SubdivideRequest, SubdivideResult
+from ...schemas import (
+    AutoChunkResult,
+    ChunkBatchRequest,
+    ChunkBatchResult,
+    ChunkCreate,
+    ChunkOptions,
+    ChunkOut,
+    ChunkUpdate,
+    DefaultPromptResult,
+    FacetItem,
+    SubdivideRequest,
+    SubdivideResult,
+)
 from ..deps import get_current_user
 
 router = APIRouter(prefix="/documents", tags=["chunks"])
@@ -36,6 +49,28 @@ async def _get_owned_chunk(chunk_id: int, user: User, db: AsyncSession) -> Chunk
     return chunk
 
 
+async def _collect_existing_sections(doc: Document, user: User, db: AsyncSession) -> list[str]:
+    """收集当前知识库已有所属标签（section），count>=3 视为可信统一标签。
+
+    优先限定为文档所属文献库；旧数据无 library_id 时退化为该用户全部分块。
+    目的：统一多篇论文的所属标签，避免各论文各自标题导致碎片化标签。
+    """
+    stmt = (
+        select(Chunk.section, func.count(Chunk.id))
+        .join(Document, Chunk.document_id == Document.id)
+        .where(
+            Document.user_id == user.id,
+            Chunk.section.is_not(None),
+            func.trim(Chunk.section) != "",
+        )
+        .group_by(Chunk.section)
+    )
+    if doc.library_id is not None:
+        stmt = stmt.where(Document.library_id == doc.library_id)
+    rows = (await db.execute(stmt)).all()
+    return [r.strip() for r, c in rows if r and r.strip() and c >= 3]
+
+
 @router.get("/{doc_id}/chunks", response_model=list[ChunkOut])
 async def list_chunks(
     doc_id: int,
@@ -53,15 +88,19 @@ async def list_chunks(
     return [ChunkOut.model_validate(c) for c in rows]
 
 
-@router.post("/{doc_id}/chunks/auto", response_model=list[ChunkOut])
+@router.post("/{doc_id}/chunks/auto", response_model=AutoChunkResult)
 async def auto_chunk(
     doc_id: int,
+    req: ChunkOptions | None = None,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """按解析结果（Markdown）的章节标题自动分块。
+    """AI 智能分块：AI 阅读解析结果（Markdown）按语义精细分片，过滤页眉页脚等噪音。
 
-    幂等策略：先删除该文档全部 auto 块，再按当前解析结果重建。
+    - 支持前端「设置」参数：块大小（chunk_size）/ 重叠（overlap）/ 模式（auto|ai|rule）
+    - section 优先映射当前知识库已有可信标签（count>=3），否则用默认标准标签集统一
+    - 未配置 LLM / AI 分块失败 / 覆盖不足时自动回退为按章节规则分块（mode="rule"）
+    - 幂等策略：先删除该文档全部 auto 块，再按当前解析结果重建
     """
     doc = await _get_owned_document(doc_id, user, db)
     if not doc.parsed_md_path:
@@ -70,8 +109,11 @@ async def auto_chunk(
     if not path.exists():
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "解析结果文件缺失，请重新解析")
 
+    options = req or ChunkOptions()
+    existing_sections = await _collect_existing_sections(doc, user, db)
     md = path.read_text(encoding="utf-8")
-    items = split_by_headings(md)
+    result = await split_markdown_ai(md, options=options, existing_sections=existing_sections)
+    items = result["chunks"]
     if not items:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "解析结果为空，无法分块")
 
@@ -90,6 +132,7 @@ async def auto_chunk(
                 status="draft",
                 char_start=it["char_start"],
                 char_end=it["char_end"],
+                section=it.get("section"),
             )
         )
     await db.commit()
@@ -101,7 +144,13 @@ async def auto_chunk(
             .order_by(Chunk.seq, Chunk.id)
         )
     ).scalars().all()
-    return [ChunkOut.model_validate(c) for c in rows]
+    return AutoChunkResult(
+        mode=result["mode"],
+        chunks=[ChunkOut.model_validate(c) for c in rows],
+        cleaned_chars=result["cleaned_chars"],
+        skipped_lines=result["skipped_lines"],
+        note=result.get("note"),
+    )
 
 
 @router.post("/{doc_id}/chunks", response_model=ChunkOut, status_code=status.HTTP_201_CREATED)
@@ -258,6 +307,57 @@ async def delete_chunk(
     await db.execute(delete(VectorEntry).where(VectorEntry.chunk_id == chunk.id))
     await db.delete(chunk)
     await db.commit()
+
+
+@chunk_router.get("/default-prompt", response_model=DefaultPromptResult)
+async def chunk_default_prompt():
+    """返回智能分块当前生效的默认系统提示词，供前端「设置」面板展示并作为定制基线。"""
+    return DefaultPromptResult(system_prompt=_SYSTEM_PROMPT)
+
+
+@chunk_router.post("/batch", response_model=ChunkBatchResult)
+async def batch_chunks(
+    req: ChunkBatchRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """分块批处理（全选 / 多选）：
+
+    - 提供 status：批量更新状态（草稿 / 待嵌入 / 已入库 / 已排除）
+    - 不提供 status：批量删除（级联删除子分块与向量，与单块删除一致）
+    """
+    ids = list(dict.fromkeys(req.ids))
+    rows = (
+        await db.execute(
+            select(Chunk).where(Chunk.id.in_(ids), Chunk.user_id == user.id)
+        )
+    ).scalars().all()
+    owned = [c.id for c in rows]
+    if not owned:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "未找到可操作的分块")
+
+    if req.status is not None:
+        await db.execute(
+            update(Chunk)
+            .where(Chunk.id.in_(owned))
+            .values(status=req.status, updated_at=func.now())
+        )
+        await db.commit()
+        return ChunkBatchResult(ids=owned, updated=len(owned))
+
+    # 批量删除：选中块的子分块一并级联删除（含向量）
+    all_ids = set(owned)
+    child_ids = (
+        await db.execute(select(Chunk.id).where(Chunk.parent_id.in_(all_ids)))
+    ).scalars().all()
+    all_ids |= set(child_ids)
+    if all_ids:
+        await db.execute(
+            delete(VectorEntry).where(VectorEntry.chunk_id.in_(list(all_ids)))
+        )
+        await db.execute(delete(Chunk).where(Chunk.id.in_(list(all_ids))))
+    await db.commit()
+    return ChunkBatchResult(ids=sorted(all_ids), deleted=len(all_ids))
 
 
 @chunk_router.get("/sections", response_model=list[FacetItem])

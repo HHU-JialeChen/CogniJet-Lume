@@ -288,6 +288,44 @@ export interface SubdivideResult {
   children: Chunk[];
 }
 
+/** 分块批处理请求：提供 status 则批量更新状态，否则批量删除（级联删除子块） */
+export interface ChunkBatchRequest {
+  ids: number[];
+  status?: ChunkStatus;
+}
+
+export interface ChunkBatchResult {
+  ids: number[];
+  deleted: number;
+  updated: number;
+}
+
+/** AI 智能分块参数（前端「设置」表单透传；0 表示不限制） */
+export interface AutoChunkOptions {
+  /** 目标块大小（tokens；0=不限制，AI 按语义把握 / 规则按默认） */
+  chunk_size?: number;
+  /** 相邻块重叠（tokens；0=不限制；规则分块生效，AI 语义分块自动衔接） */
+  overlap?: number;
+  /** auto=优先 AI 失败回退规则；ai=强制 AI 语义分块；rule=按规则分块 */
+  mode?: "auto" | "ai" | "rule";
+  /** 自定义分块系统提示词（覆盖内置默认；空 / 缺省用内置默认） */
+  system_prompt?: string;
+}
+
+/** 智能分块默认系统提示词（前端「设置」面板展示 / 定制基线） */
+export interface DefaultPromptResult {
+  system_prompt: string;
+}
+
+/** AI 智能分块结果：mode=ai 表示 AI 语义分块；mode=rule 表示回退按章节规则分块 */
+export interface AutoChunkResult {
+  mode: "ai" | "rule";
+  chunks: Chunk[];
+  cleaned_chars: number;
+  skipped_lines: number;
+  note?: string | null;
+}
+
 export interface ChunkCreate {
   content: string;
   source?: "manual" | "auto";

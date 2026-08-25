@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Chunk, ChunkStatus, ChunkUpdate, Document, SubdivideResult, api } from "@/lib/api";
+import { AutoChunkOptions, AutoChunkResult, Chunk, ChunkBatchResult, ChunkStatus, ChunkUpdate, DefaultPromptResult, Document, SubdivideResult, api } from "@/lib/api";
 import MarkdownView from "./MarkdownView";
 
 interface ChunkPanelProps {
@@ -73,6 +73,116 @@ export default function ChunkPanel({
   const [subOpen, setSubOpen] = useState<{ id: number; chunk_size: number; overlap: number } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  // ---------- 批处理（全选 / 多选 → 批量删除 / 转待嵌入 / 转草稿） ----------
+  const [batchMode, setBatchMode] = useState(false);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [batchLoading, setBatchLoading] = useState(false);
+
+  // ---------- AI 智能分块「设置」：模式 / 块大小 / 重叠（localStorage 记忆，提交时透传后端） ----------
+  const AUTO_OPTS_KEY = "zot_auto_chunk_options";
+  const MODE_LABEL: Record<NonNullable<AutoChunkOptions["mode"]>, string> = {
+    auto: "自动（AI 优先，失败回退规则）",
+    ai: "AI 语义",
+    rule: "按规则",
+  };
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [autoOptions, setAutoOptions] = useState<{
+    chunk_size: number;
+    overlap: number;
+    mode: "auto" | "ai" | "rule";
+  }>({ chunk_size: 512, overlap: 100, mode: "auto" });
+  // 分块提示词（系统提示词）：打开面板时加载（自定义优先，否则默认），可修改定制分块逻辑
+  const PROMPT_KEY = "zot_auto_chunk_prompt";
+  const [promptText, setPromptText] = useState("");
+  const [defaultPrompt, setDefaultPrompt] = useState("");
+  const [promptLoading, setPromptLoading] = useState(false);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(AUTO_OPTS_KEY);
+      if (raw) {
+        const v = JSON.parse(raw) as Partial<AutoChunkOptions>;
+        setAutoOptions({
+          chunk_size:
+            typeof v.chunk_size === "number" && Number.isFinite(v.chunk_size)
+              ? Math.max(0, Math.min(4096, Math.round(v.chunk_size)))
+              : 512,
+          overlap:
+            typeof v.overlap === "number" && Number.isFinite(v.overlap)
+              ? Math.max(0, Math.min(512, Math.round(v.overlap)))
+              : 100,
+          mode: v.mode === "ai" || v.mode === "rule" ? v.mode : "auto",
+        });
+      }
+    } catch {
+      /* 忽略损坏的本地缓存 */
+    }
+  }, []);
+
+  /** 修改即保存：参数变更时同步写入 localStorage，下次进入自动恢复 */
+  function updateAutoOptions(patch: Partial<typeof autoOptions>) {
+    const next = { ...autoOptions, ...patch };
+    setAutoOptions(next);
+    try {
+      localStorage.setItem(AUTO_OPTS_KEY, JSON.stringify(next));
+    } catch {
+      /* 忽略写入失败 */
+    }
+  }
+
+  // 打开设置面板时加载分块提示词：已有自定义（与当前默认不同）则沿用，否则用后端默认
+  useEffect(() => {
+    if (!settingsOpen) return;
+    let cancelled = false;
+    (async () => {
+      setPromptLoading(true);
+      try {
+        const res = await api.get<DefaultPromptResult>("/api/v1/chunks/default-prompt");
+        if (cancelled) return;
+        setDefaultPrompt(res.system_prompt);
+        const cached = localStorage.getItem(PROMPT_KEY);
+        if (cached && cached !== res.system_prompt) {
+          setPromptText(cached);
+        } else {
+          setPromptText(res.system_prompt);
+          try {
+            localStorage.setItem(PROMPT_KEY, res.system_prompt);
+          } catch {
+            /* 忽略写入失败 */
+          }
+        }
+      } catch {
+        const cached = localStorage.getItem(PROMPT_KEY);
+        if (!cancelled && cached) setPromptText(cached);
+      } finally {
+        if (!cancelled) setPromptLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsOpen]);
+
+  /** 编辑提示词：修改即保存到 localStorage */
+  function updatePrompt(text: string) {
+    setPromptText(text);
+    try {
+      localStorage.setItem(PROMPT_KEY, text);
+    } catch {
+      /* 忽略写入失败 */
+    }
+  }
+
+  /** 恢复为后端默认提示词 */
+  function resetPrompt() {
+    setPromptText(defaultPrompt);
+    try {
+      localStorage.setItem(PROMPT_KEY, defaultPrompt);
+    } catch {
+      /* 忽略写入失败 */
+    }
+  }
+
   // 每个母块的子块数量（用于展示「已拆 N 块」与禁止重复细分）
   const childCounts = useMemo(() => {
     const m: Record<number, number> = {};
@@ -142,14 +252,45 @@ export default function ChunkPanel({
       .catch(() => {});
   }, [documentId]);
 
-  // ---------- 自动分块（按章节） ----------
+  // ---------- AI 智能分块（语义分片 + 噪音过滤，未配置 AI 时回退按章节规则） ----------
   async function autoChunk() {
-    if (!window.confirm("自动分块将按章节重建全部「自动」分块，手动分块保留。继续？")) return;
+    const { mode, chunk_size: cs, overlap: ov } = autoOptions;
+    if (!Number.isInteger(cs) || cs < 0 || cs > 4096) {
+      onError?.("块大小需为 0-4096 的整数（tokens，0=不限制）");
+      return;
+    }
+    if (!Number.isInteger(ov) || ov < 0 || ov > 512) {
+      onError?.("重叠需为 0-512 的整数（tokens，0=不限制）");
+      return;
+    }
+    const sizeLabel = cs > 0 ? `${cs} tok` : "不限";
+    const overlapLabel = ov > 0 ? `${ov} tok` : "不限";
+    const hint =
+      mode === "rule"
+        ? `将按规则分块（块大小 ${sizeLabel}、重叠 ${overlapLabel}），参考文献等章节自动跳过，重建全部「自动」分块，手动分块保留。继续？`
+        : `AI 将阅读全文按语义精细分片并过滤页眉页脚等噪音，参考文献等无用章节整体跳过；块大小 ${sizeLabel} / 重叠 ${overlapLabel} 为参考值，以语义完整为准，不会为凑大小切断完整段落。重建全部「自动」分块，手动分块保留。继续？`;
+    if (!window.confirm(hint)) return;
     setAutoLoading(true);
     try {
-      const list = await api.post<Chunk[]>(`/api/v1/documents/${documentId}/chunks/auto`);
-      setChunks(list);
-      onCountChange?.(list.length);
+      const res = await api.post<AutoChunkResult>(`/api/v1/documents/${documentId}/chunks/auto`, {
+        chunk_size: cs,
+        overlap: ov,
+        mode,
+        // 自定义分块提示词：留空则不传，后端使用内置默认
+        system_prompt: promptText.trim() ? promptText : undefined,
+      });
+      setChunks(res.chunks);
+      onCountChange?.(res.chunks.length);
+      setSettingsOpen(false);
+      if (res.mode === "ai") {
+        onError?.(
+          `智能分块完成：共 ${res.chunks.length} 块，过滤 ${res.skipped_lines} 行噪音${res.note ? `（${res.note}）` : ""}`
+        );
+      } else {
+        onError?.(
+          `已按章节规则分块：共 ${res.chunks.length} 块（${res.note ?? "未配置 AI 或 AI 分块失败，已回退"}）`
+        );
+      }
     } catch (e) {
       report(e);
     } finally {
@@ -294,6 +435,71 @@ export default function ChunkPanel({
     }
   }
 
+  // ---------- 批处理：全选 / 多选 / 批量删除 / 批量转状态 ----------
+  function enterBatch() {
+    setSelected(new Set());
+    setBatchMode(true);
+  }
+
+  function exitBatch() {
+    setBatchMode(false);
+    setSelected(new Set());
+  }
+
+  function toggleSelect(id: number) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  /** 全选 / 取消全选：范围为当前显示列表（搜索态为搜索结果） */
+  function toggleSelectAll() {
+    setSelected((prev) => {
+      if (displayList.length > 0 && prev.size === displayList.length) return new Set();
+      return new Set(displayList.map((c) => c.id));
+    });
+  }
+
+  async function batchDelete() {
+    if (selected.size === 0) return;
+    if (!window.confirm(`删除选中的 ${selected.size} 块（含其子分块与向量）？此操作不可恢复。`)) return;
+    setBatchLoading(true);
+    try {
+      const res = await api.post<ChunkBatchResult>("/api/v1/chunks/batch", { ids: [...selected] });
+      exitBatch();
+      await load();
+      onError?.(`已删除 ${res.deleted} 块`);
+    } catch (e) {
+      report(e);
+    } finally {
+      setBatchLoading(false);
+    }
+  }
+
+  async function batchSetStatus(status: ChunkStatus) {
+    if (selected.size === 0) return;
+    if (!window.confirm(`将选中的 ${selected.size} 块状态转为「${STATUS_LABEL[status]}」？`)) return;
+    setBatchLoading(true);
+    const ids = [...selected];
+    try {
+      const res = await api.post<ChunkBatchResult>("/api/v1/chunks/batch", { ids, status });
+      const done = new Set(res.ids);
+      setChunks((list) => list.map((c) => (done.has(c.id) ? { ...c, status } : c)));
+      if (searching) {
+        setSearchList((list) => list.map((c) => (done.has(c.id) ? { ...c, status } : c)));
+      }
+      exitBatch();
+      onError?.(`已更新 ${res.updated} 块状态为「${STATUS_LABEL[status]}」`);
+    } catch (e) {
+      report(e);
+    } finally {
+      setBatchLoading(false);
+    }
+  }
+
   const displayList = searching ? searchList : chunks;
 
   // 树形分组：子块紧跟母块展示；孤儿子块（母块不在当前列表，如搜索仅命中子块）兜底显示在末尾
@@ -317,9 +523,24 @@ export default function ChunkPanel({
       id={`chunk-${c.id}`}
       className={`group py-2.5 ${
         indent ? "ml-5 border-l-2 border-dashed border-slate-200 pl-2" : ""
+      } ${
+        batchMode && selected.has(c.id)
+          ? "rounded-lg bg-indigo-50/70"
+          : batchMode
+            ? "rounded-lg hover:bg-slate-50/60"
+            : ""
       }`}
     >
       <div className="mb-1 flex flex-wrap items-center gap-1.5">
+        {batchMode && (
+          <input
+            type="checkbox"
+            checked={selected.has(c.id)}
+            onChange={() => toggleSelect(c.id)}
+            title={`选择第 ${c.seq} 块`}
+            className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-indigo-600"
+          />
+        )}
         <span className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-50 text-[10px] font-bold text-accent">
           {c.seq}
         </span>
@@ -334,21 +555,23 @@ export default function ChunkPanel({
             母块 #{parentSeq[c.parent_id]}
           </span>
         )}
-        <select
-          value={c.status}
-          onChange={(e) => changeStatus(c, e.target.value as ChunkStatus)}
-          disabled={statusUpdating === c.id}
-          title={`状态：${STATUS_LABEL[c.status]}。可切换：草稿 → 待嵌入 → 已入库`}
-          className={`cursor-pointer rounded px-1.5 py-0.5 text-[10px] outline-none disabled:opacity-50 ${
-            STATUS_CLS[c.status]
-          }`}
-        >
-          {STATUS_OPTIONS.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
+        {!batchMode && (
+          <select
+            value={c.status}
+            onChange={(e) => changeStatus(c, e.target.value as ChunkStatus)}
+            disabled={statusUpdating === c.id}
+            title={`状态：${STATUS_LABEL[c.status]}。可切换：草稿 → 待嵌入 → 已入库`}
+            className={`cursor-pointer rounded px-1.5 py-0.5 text-[10px] outline-none disabled:opacity-50 ${
+              STATUS_CLS[c.status]
+            }`}
+          >
+            {STATUS_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        )}
         {c.section && (
           <span
             title={c.section}
@@ -372,6 +595,7 @@ export default function ChunkPanel({
           </button>
         )}
         <span className="text-[10px] text-slate-300">~{c.token_count}tok</span>
+        {!batchMode && (
         <div className="ml-auto flex gap-1 opacity-0 transition group-hover:opacity-100">
           {c.parent_id == null && (childCounts[c.id] ?? 0) === 0 && (
             <button
@@ -402,6 +626,7 @@ export default function ChunkPanel({
             删除
           </button>
         </div>
+        )}
       </div>
       {editing?.id === c.id ? (
         <div className="space-y-1.5">
@@ -509,19 +734,39 @@ export default function ChunkPanel({
 
   return (
     <div className="flex h-full flex-col">
-      {/* 操作区：自动分块 + 新增 */}
+      {/* 操作区：智能分块（点击展开设置）+ 批处理 + 新增 */}
       <div className="flex items-center gap-1.5 border-b px-2 py-1.5">
         <button
-          onClick={autoChunk}
-          disabled={autoLoading}
-          title="按解析结果的章节标题自动分块"
-          className="rounded-md border border-accent px-2.5 py-1 text-xs font-medium text-accent hover:bg-indigo-50 disabled:opacity-50"
+          onClick={() => setSettingsOpen((v) => !v)}
+          disabled={batchMode || autoLoading}
+          title={`智能分块：点击展开设置（模式 / 块大小 / 重叠），在面板中点「开始分块」执行。AI 阅读全文按语义精细分片、过滤噪音，参考文献等章节整体跳过；未配置 AI 时回退按章节规则分块。当前：${MODE_LABEL[autoOptions.mode]}、块大小 ${autoOptions.chunk_size || "不限"}、重叠 ${autoOptions.overlap || "不限"}${batchMode ? "。批处理模式下不可用" : ""}`}
+          className={`rounded-md border px-2.5 py-1 text-xs disabled:opacity-50 ${
+            settingsOpen
+              ? "border-indigo-300 bg-indigo-50 font-medium text-indigo-600"
+              : "border-accent font-medium text-accent hover:bg-indigo-50"
+          }`}
         >
-          {autoLoading ? "分块中…" : "自动分块"}
+          {autoLoading ? "分块中…" : "智能分块"}
+        </button>
+        <button
+          onClick={batchMode ? exitBatch : enterBatch}
+          title={
+            batchMode
+              ? "退出批处理模式"
+              : "批处理：进入后可全选 / 多选分块，执行批量删除、转待嵌入或转草稿"
+          }
+          className={`rounded-md border px-2.5 py-1 text-xs ${
+            batchMode
+              ? "border-indigo-400 bg-indigo-600 font-medium text-white"
+              : "border-slate-200 text-slate-500 hover:bg-slate-50"
+          }`}
+        >
+          {batchMode ? "退出批处理" : "批处理"}
         </button>
         <button
           onClick={() => setNewOpen((v) => !v)}
-          className="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-white hover:opacity-90"
+          disabled={batchMode}
+          className="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
         >
           + 新增
         </button>
@@ -537,6 +782,98 @@ export default function ChunkPanel({
           {searching ? `搜索 ${searchList.length} 条` : `${chunks.length} 块`}
         </span>
       </div>
+
+      {/* 智能分块设置：模式 / 块大小 / 重叠（列向排列，参数变更即保存），底部「开始分块」执行 */}
+      {settingsOpen && (
+        <div className="space-y-2 border-b bg-indigo-50/40 px-2 py-2">
+          <div className="text-[10px] leading-relaxed text-indigo-600">
+            智能分块：AI 阅读全文后按语义精细分片，自动过滤页眉页脚等噪音；参考文献等无用章节整体跳过，不产生分块。
+            块大小 / 重叠为参考值（默认 512 / 100），以语义完整为准，AI 不会为凑大小切断完整段落；「按规则」模式下两个数值完全生效。
+            所属标签优先使用知识库已有标签（使用 ≥3 次），否则用默认标准集（摘要 / 引言 / 相关工作 / 方法 / 数据集与设置 / 对比分析 / 参考文献）统一。
+            下方「分块提示词」为 AI 分块的系统提示词，可直接修改以定制分块逻辑（如跳过 / 合并特定章节）。
+          </div>
+          <div className="flex flex-col gap-2">
+            <label className="flex flex-col gap-0.5 text-[10px] text-slate-500">
+              模式
+              <select
+                value={autoOptions.mode}
+                onChange={(e) => updateAutoOptions({ mode: e.target.value as typeof autoOptions.mode })}
+                className="rounded border px-1.5 py-0.5 text-[11px] outline-none"
+              >
+                <option value="auto">自动（AI 优先，失败回退规则）</option>
+                <option value="ai">AI 语义</option>
+                <option value="rule">按规则</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-0.5 text-[10px] text-slate-500">
+              块大小
+              <input
+                type="number"
+                min={0}
+                max={4096}
+                value={autoOptions.chunk_size}
+                onChange={(e) => updateAutoOptions({ chunk_size: Number(e.target.value) })}
+                className="w-24 rounded border px-1.5 py-0.5 text-[11px] outline-none"
+              />
+              <span className="text-slate-400">tokens（0=不限；参考值，以语义完整为准）</span>
+            </label>
+            <label className="flex flex-col gap-0.5 text-[10px] text-slate-500">
+              重叠
+              <input
+                type="number"
+                min={0}
+                max={512}
+                value={autoOptions.overlap}
+                onChange={(e) => updateAutoOptions({ overlap: Number(e.target.value) })}
+                className="w-24 rounded border px-1.5 py-0.5 text-[11px] outline-none"
+              />
+              <span className="text-slate-400">tokens（0=不限；参考值，以语义完整为准）</span>
+            </label>
+            <label className="flex flex-col gap-0.5 text-[10px] text-slate-500">
+              分块提示词（系统提示词，可修改以定制 AI 分块逻辑）
+              <textarea
+                value={promptText}
+                onChange={(e) => updatePrompt(e.target.value)}
+                disabled={promptLoading}
+                rows={9}
+                placeholder={promptLoading ? "加载默认提示词中…" : "自定义 AI 分块系统提示词，可定制分块逻辑；留空 = 使用内置默认"}
+                className="w-full resize-y rounded border px-1.5 py-1 text-[11px] leading-relaxed outline-none disabled:opacity-50"
+              />
+              <span className="text-slate-400">
+                {promptLoading
+                  ? "正在加载默认提示词…"
+                  : "留空 = 使用内置默认提示词；修改后自动保存，提交「开始分块」时生效（AI 语义模式）"}
+              </span>
+            </label>
+          </div>
+          <div className="flex justify-between gap-1.5">
+            <button
+              onClick={resetPrompt}
+              disabled={promptLoading || !defaultPrompt}
+              title="将提示词恢复为后端内置默认"
+              className="rounded px-2 py-0.5 text-[10px] text-slate-400 hover:bg-slate-100 disabled:opacity-50"
+            >
+              恢复默认提示词
+            </button>
+            <div className="flex gap-1.5">
+              <button
+                onClick={() => setSettingsOpen(false)}
+                disabled={autoLoading}
+                className="rounded px-2 py-0.5 text-[10px] text-slate-400 hover:bg-slate-100 disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                onClick={autoChunk}
+                disabled={autoLoading}
+                className="rounded bg-indigo-600 px-2.5 py-0.5 text-[10px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {autoLoading ? "分块中…" : "开始分块"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 搜索（内容 / 所属 / 备注） */}
       <div className="flex items-center gap-1.5 border-b px-2 py-1.5">
@@ -579,13 +916,54 @@ export default function ChunkPanel({
         </Link>
       </div>
 
+      {/* 批处理工具条：全选 / 已选计数 / 批量删除 / 批量转状态 */}
+      {batchMode && (
+        <div className="flex flex-wrap items-center gap-1.5 border-b bg-indigo-50/40 px-2 py-1.5">
+          <button
+            onClick={toggleSelectAll}
+            disabled={batchLoading || displayList.length === 0}
+            title="全选 / 取消全选当前列表（搜索态为搜索结果）"
+            className="rounded-md border border-indigo-300 px-2 py-1 text-[11px] font-medium text-indigo-600 hover:bg-indigo-100 disabled:opacity-50"
+          >
+            {selected.size === displayList.length && displayList.length > 0 ? "取消全选" : "全选"}
+          </button>
+          <span className="text-[11px] text-indigo-600">已选 {selected.size} 块</span>
+          <div className="ml-auto flex gap-1.5">
+            <button
+              onClick={() => batchSetStatus("draft")}
+              disabled={batchLoading || selected.size === 0}
+              title="将选中块状态转为「草稿」"
+              className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] text-amber-600 hover:bg-amber-100 disabled:opacity-50"
+            >
+              转草稿
+            </button>
+            <button
+              onClick={() => batchSetStatus("to_embed")}
+              disabled={batchLoading || selected.size === 0}
+              title="将选中块状态转为「待嵌入」"
+              className="rounded-md border border-sky-300 bg-sky-50 px-2 py-1 text-[11px] text-sky-600 hover:bg-sky-100 disabled:opacity-50"
+            >
+              转待嵌入
+            </button>
+            <button
+              onClick={batchDelete}
+              disabled={batchLoading || selected.size === 0}
+              title="批量删除选中块（含子分块与向量）"
+              className="rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[11px] text-red-600 hover:bg-red-100 disabled:opacity-50"
+            >
+              {batchLoading ? "处理中…" : "删除"}
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="min-h-0 flex-1 overflow-auto">
         <div className="divide-y px-2">
           {displayList.length === 0 && (
             <div className="px-2 py-10 text-center text-xs text-slate-400">
               {searching ? "未找到匹配的分块。" : "暂无分块。"}
               <br />
-              点击「自动分块」按章节切分；
+              点击「智能分块」由 AI 按语义精细分片、过滤噪音；
               <br />
               或在「原文 / 解析结果」视图中圈选文本手动分块。
             </div>
