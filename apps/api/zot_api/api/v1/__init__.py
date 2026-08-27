@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from ...agent import api as agent_api
 from . import (
     auth,
     chat,
@@ -36,3 +37,4 @@ api_router.include_router(vectors.router)
 api_router.include_router(explore.router)
 api_router.include_router(chat.router)
 api_router.include_router(write.router)
+api_router.include_router(agent_api.router)

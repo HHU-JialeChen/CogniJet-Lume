@@ -738,3 +738,74 @@ export const getLibraryGraph = (
   if (chunkIds && chunkIds.length > 0) params.set("chunk_ids", chunkIds.join(","));
   return api.get(`/api/v1/libraries/${libraryId}/graph?${params.toString()}`);
 };
+
+// ==================== Agent 工作流（flows） ====================
+
+export type FlowNodeType = "input" | "output" | "llm" | "condition";
+
+export interface FlowNodeDef {
+  id: string;
+  type: FlowNodeType;
+  label: string;
+  position: { x: number; y: number };
+  config: Record<string, unknown>;
+}
+
+export interface FlowEdgeDef {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle?: string | null;
+}
+
+export interface FlowDefinitionBody {
+  name: string;
+  description: string;
+  nodes: FlowNodeDef[];
+  edges: FlowEdgeDef[];
+}
+
+export interface FlowOut {
+  id: number;
+  name: string;
+  description?: string | null;
+  graph: { nodes: FlowNodeDef[]; edges: FlowEdgeDef[] };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FlowValidateResult {
+  valid: boolean;
+  errors: string[];
+}
+
+/** SSE 工作流运行事件（与后端 /flows/{id}/run 一一对应） */
+export type FlowRunEvent =
+  | { type: "started"; thread_id: string }
+  | { type: "node_start"; node: string }
+  | { type: "node_done"; node: string; output: Record<string, unknown> }
+  | { type: "delta"; text: string; node?: string | null }
+  | {
+      type: "done";
+      output: Record<string, unknown>;
+      tokens: number;
+      state: Record<string, unknown>;
+    }
+  | { type: "error"; message: string };
+
+export const listFlows = () => api.get<FlowOut[]>("/api/v1/flows");
+export const getFlow = (id: number) => api.get<FlowOut>(`/api/v1/flows/${id}`);
+export const createFlow = (body: FlowDefinitionBody) =>
+  api.post<FlowOut>("/api/v1/flows", body);
+export const updateFlow = (id: number, body: FlowDefinitionBody) =>
+  api.put<FlowOut>(`/api/v1/flows/${id}`, body);
+export const deleteFlow = (id: number) => api.del<null>(`/api/v1/flows/${id}`);
+export const validateFlow = (id: number): Promise<FlowValidateResult> =>
+  api.post(`/api/v1/flows/${id}/validate`);
+export const runFlow = (
+  id: number,
+  body: { inputs: Record<string, unknown> },
+  onEvent: (ev: FlowRunEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> =>
+  streamEvents<FlowRunEvent>(`/api/v1/flows/${id}/run`, body, onEvent, signal);

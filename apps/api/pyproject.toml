@@ -20,6 +20,9 @@ dependencies = [
     "cryptography>=42.0",
     "aiofiles>=23.2",
     "markitdown[pdf]>=0.1.0",
+    "langgraph>=1.0",
+    "langchain-core>=0.3",
+    "langchain-openai>=0.3",
 ]
 
 [project.optional-dependencies]
